@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3'
 
-const SCHEMA_VERSION = 8
+const SCHEMA_VERSION = 10
 
 const GAME_TABLE = `CREATE TABLE IF NOT EXISTS games (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -10,6 +10,7 @@ const GAME_TABLE = `CREATE TABLE IF NOT EXISTS games (
   description TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'pendiente' CHECK (status IN ('jugando','completado','pendiente','abandonado','deseado')),
   playtime_minutes INTEGER NOT NULL DEFAULT 0,
+  playtime_manual_override INTEGER NOT NULL DEFAULT 0 CHECK (playtime_manual_override IN (0, 1)),
   rating INTEGER CHECK (rating BETWEEN 1 AND 10),
   notes TEXT NOT NULL DEFAULT '',
   cover_path TEXT,
@@ -94,6 +95,14 @@ CREATE TABLE IF NOT EXISTS provider_ownerships (
   first_seen_at TEXT NOT NULL,
   last_seen_at TEXT NOT NULL,
   metadata_refreshed_at TEXT,
+  provider_playtime_minutes INTEGER CHECK (
+    provider_playtime_minutes IS NULL OR
+    (
+      typeof(provider_playtime_minutes) = 'integer'
+      AND provider_playtime_minutes BETWEEN 0 AND 2147483647
+    )
+  ),
+  provider_last_played_at TEXT,
   UNIQUE (external_account_id, provider_game_id)
 );
 CREATE INDEX IF NOT EXISTS provider_ownerships_game_id ON provider_ownerships(game_id);
@@ -102,7 +111,15 @@ CREATE INDEX IF NOT EXISTS provider_ownerships_account_active
 `
 
 const OWNERSHIP_COLUMNS: Record<string, string> = {
-  metadata_refreshed_at: 'TEXT'
+  metadata_refreshed_at: 'TEXT',
+  provider_playtime_minutes: `INTEGER CHECK (
+    provider_playtime_minutes IS NULL OR
+    (
+      typeof(provider_playtime_minutes) = 'integer'
+      AND provider_playtime_minutes BETWEEN 0 AND 2147483647
+    )
+  )`,
+  provider_last_played_at: 'TEXT'
 }
 
 const GAME_COLUMNS: Record<string, string> = {
@@ -289,6 +306,13 @@ export function openDatabase(file: string): Database.Database {
       addMissingColumns(db, 'games', GAME_COLUMNS)
       addMissingColumns(db, 'profile', PROFILE_COLUMNS)
       if (rebuildGames) allowSteamSource(db)
+      addMissingColumns(db, 'games', {
+        playtime_manual_override:
+          'INTEGER NOT NULL DEFAULT 0 CHECK (playtime_manual_override IN (0, 1))'
+      })
+      if (version < 10) {
+        db.exec('UPDATE games SET playtime_manual_override = 1 WHERE playtime_minutes > 0')
+      }
       db.exec(ACHIEVEMENT_SCHEMA)
       addMissingColumns(db, 'achievements', ACHIEVEMENT_COLUMNS)
       if (version < 4) {

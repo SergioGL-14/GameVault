@@ -37,6 +37,7 @@ export default function GameFormModal({
   const [message, setMessage] = useState<string | null>(null)
   const titleEdited = useRef(false)
   const coverEdited = useRef(false)
+  const playtimeEdited = useRef(false)
 
   useEffect(() => {
     if (!titleEdited.current) setTitle(game.title)
@@ -45,6 +46,10 @@ export default function GameFormModal({
   useEffect(() => {
     if (!coverEdited.current) setCoverUrl(game.coverUrl ?? '')
   }, [game.coverUrl])
+
+  useEffect(() => {
+    if (!playtimeEdited.current) setPlaytime(String(game.playtimeMinutes))
+  }, [game.playtimeMinutes])
 
   async function submit(event: FormEvent): Promise<void> {
     event.preventDefault()
@@ -56,7 +61,7 @@ export default function GameFormModal({
         ...gameToInput(game),
         title: titleEdited.current ? title : game.title,
         status,
-        playtimeMinutes: Number(playtime),
+        ...(playtimeEdited.current ? { playtimeMinutes: Number(playtime) } : {}),
         rating: rating ? Number(rating) : null,
         notes,
         coverUrl: coverEdited.current ? coverUrl || null : game.coverUrl,
@@ -174,7 +179,11 @@ export default function GameFormModal({
               type="number"
               min={0}
               value={playtime}
-              onChange={(event) => setPlaytime(event.target.value)}
+              onChange={(event) => {
+                playtimeEdited.current = true
+                setPlaytime(event.target.value)
+              }}
+              required
             />
           </label>
           <label className="field">

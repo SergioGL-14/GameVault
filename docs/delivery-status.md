@@ -1,10 +1,10 @@
 # Delivery Status
 
-Updated 2026-09-09.
+Updated 2026-11-28.
 
 ## Active delivery
 
-[Issue #42](https://github.com/SergioGL-14/GameVault/issues/42), Steam playtime, activity, and store-record expansion, is the next product delivery. Its current scope preserves one visible playtime total, keeps manual playtime authoritative, and retains hidden non-game ownership evidence. Implementation has not started.
+[Issue #42](https://github.com/SergioGL-14/GameVault/issues/42) remains active. Its Steam playtime and last-activity block is implemented with additive migrations through schema version 10; 400 tests passed. Supported features, categories, languages, age information, content descriptors, and application-type classification and filtering remain pending.
 
 ## Latest completed delivery
 
@@ -23,4 +23,4 @@ Updated 2026-09-09.
 
 ## Next checkpoint
 
-Reconfirm issue #42 against the current Steam contracts before implementation. Issue #45 follows with safe managed-image cleanup, and optional scheduled ownership refresh remains a later opt-in delivery in issue #44.
+Complete the remaining store-record criteria in issue #42. Issue #45 follows with safe managed-image cleanup, and optional scheduled ownership refresh remains a later opt-in delivery in issue #44.

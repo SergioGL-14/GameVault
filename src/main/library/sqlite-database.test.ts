@@ -54,6 +54,160 @@ function createIntermediateSchema(db: Database.Database): void {
 }
 
 describe('migraciones SQLite', () => {
+  it('upgrades version 9 playtime protection once while preserving Steam activity', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'gamevault-v9-'))
+    const file = join(directory, 'library.db')
+    try {
+      const previous = openDatabase(file)
+      previous.exec(`
+        INSERT INTO games (title, playtime_minutes) VALUES ('Positive', 120), ('Zero', 0);
+        INSERT INTO external_accounts (provider, external_user_id, display_name)
+          VALUES ('steam', '1', 'Player');
+        INSERT INTO provider_ownerships
+          (external_account_id, game_id, provider_game_id, provider_title, first_seen_at, last_seen_at,
+           provider_playtime_minutes, provider_last_played_at)
+          VALUES (1, 1, '400', 'Positive', 'first', 'last', 55, '2024-01-01T00:00:00.000Z');
+        ALTER TABLE games DROP COLUMN playtime_manual_override;
+        PRAGMA user_version = 9;
+      `)
+      previous.close()
+      const migrated = openDatabase(file)
+      expect(migrated.pragma('user_version', { simple: true })).toBe(10)
+      expect(
+        migrated
+          .prepare('SELECT playtime_minutes, playtime_manual_override FROM games ORDER BY id')
+          .all()
+      ).toEqual([
+        { playtime_minutes: 120, playtime_manual_override: 1 },
+        { playtime_minutes: 0, playtime_manual_override: 0 }
+      ])
+      expect(
+        migrated
+          .prepare(
+            'SELECT provider_playtime_minutes, provider_last_played_at FROM provider_ownerships'
+          )
+          .get()
+      ).toEqual({
+        provider_playtime_minutes: 55,
+        provider_last_played_at: '2024-01-01T00:00:00.000Z'
+      })
+      migrated.exec('UPDATE games SET playtime_manual_override = CASE id WHEN 1 THEN 0 ELSE 1 END')
+      expect(migrated.pragma('foreign_key_check')).toEqual([])
+      migrated.close()
+      const reopened = openDatabase(file)
+      expect(
+        reopened
+          .prepare('SELECT playtime_minutes, playtime_manual_override FROM games ORDER BY id')
+          .all()
+      ).toEqual([
+        { playtime_minutes: 120, playtime_manual_override: 0 },
+        { playtime_minutes: 0, playtime_manual_override: 1 }
+      ])
+      expect(reopened.pragma('foreign_key_check')).toEqual([])
+      reopened.close()
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('creates nullable activity columns and enforces the playtime constraint', () => {
+    const db = openDatabase(':memory:')
+    try {
+      const columns = db.prepare('PRAGMA table_info(provider_ownerships)').all() as {
+        name: string
+      }[]
+      expect(columns.map((column) => column.name)).toEqual(
+        expect.arrayContaining(['provider_playtime_minutes', 'provider_last_played_at'])
+      )
+      db.exec(`
+        INSERT INTO games (title) VALUES ('Portal');
+        INSERT INTO external_accounts (provider, external_user_id, display_name)
+          VALUES ('steam', '1', 'Player');
+        INSERT INTO provider_ownerships
+          (external_account_id, game_id, provider_game_id, provider_title, first_seen_at, last_seen_at)
+          VALUES (1, 1, '400', 'Portal', 'first', 'last');
+      `)
+      expect(
+        db
+          .prepare(
+            'SELECT provider_playtime_minutes, provider_last_played_at FROM provider_ownerships'
+          )
+          .get()
+      ).toEqual({ provider_playtime_minutes: null, provider_last_played_at: null })
+      const update = db.prepare('UPDATE provider_ownerships SET provider_playtime_minutes = ?')
+      for (const invalid of [-1, 1.5, 2147483648, 'invalid']) {
+        expect(() => update.run(invalid)).toThrow()
+      }
+      expect(() => update.run(0)).not.toThrow()
+      expect(() => update.run(2147483647)).not.toThrow()
+      expect(db.pragma('foreign_key_check')).toEqual([])
+    } finally {
+      db.close()
+    }
+  })
+
+  it('upgrades version 8 ownerships without losing data and retains activity after reopening', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'gamevault-v8-'))
+    const file = join(directory, 'library.db')
+    try {
+      const previous = openDatabase(file)
+      previous.exec(`
+        INSERT INTO games (title, playtime_minutes) VALUES ('Portal', 123);
+        INSERT INTO external_accounts (provider, external_user_id, display_name, last_refreshed_at)
+          VALUES ('steam', '1', 'Player', 'refreshed');
+        INSERT INTO provider_ownerships
+          (external_account_id, game_id, provider_game_id, provider_title, active,
+           first_seen_at, last_seen_at, metadata_refreshed_at)
+          VALUES (1, 1, '400', 'Portal Steam', 0, 'first', 'last', 'enriched');
+        ALTER TABLE provider_ownerships DROP COLUMN provider_playtime_minutes;
+        ALTER TABLE provider_ownerships DROP COLUMN provider_last_played_at;
+        PRAGMA user_version = 8;
+      `)
+      const beforeGame = previous.prepare('SELECT * FROM games').get()
+      const beforeAccount = previous.prepare('SELECT * FROM external_accounts').get()
+      const beforeOwnership = previous.prepare('SELECT * FROM provider_ownerships').get()
+      previous.close()
+
+      const migrated = openDatabase(file)
+      expect(migrated.pragma('user_version', { simple: true })).toBe(10)
+      expect(migrated.prepare('SELECT * FROM games').get()).toEqual({
+        ...(beforeGame as object),
+        playtime_manual_override: 1
+      })
+      expect(migrated.prepare('SELECT * FROM external_accounts').get()).toEqual(beforeAccount)
+      expect(migrated.prepare('SELECT * FROM provider_ownerships').get()).toEqual({
+        ...(beforeOwnership as object),
+        provider_playtime_minutes: null,
+        provider_last_played_at: null
+      })
+      expect(migrated.pragma('foreign_key_check')).toEqual([])
+      migrated
+        .prepare(
+          `UPDATE provider_ownerships SET provider_playtime_minutes = ?,
+        provider_last_played_at = ?`
+        )
+        .run(55, '2023-11-14T22:13:20.000Z')
+      migrated.close()
+
+      const reopened = openDatabase(file)
+      expect(
+        reopened
+          .prepare(
+            'SELECT provider_playtime_minutes, provider_last_played_at FROM provider_ownerships'
+          )
+          .get()
+      ).toEqual({
+        provider_playtime_minutes: 55,
+        provider_last_played_at: '2023-11-14T22:13:20.000Z'
+      })
+      expect(reopened.pragma('user_version', { simple: true })).toBe(10)
+      expect(reopened.pragma('foreign_key_check')).toEqual([])
+      reopened.close()
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
   it('amplía el esquema inicial conservando juegos, perfil y carátula', () => {
     const directory = mkdtempSync(join(tmpdir(), 'gamevault-'))
     const file = join(directory, 'legacy.db')
@@ -106,7 +260,7 @@ describe('migraciones SQLite', () => {
       expect(
         migrated.prepare('SELECT name FROM achievements WHERE game_id = 1').pluck().get()
       ).toBe('Sujeto de pruebas')
-      expect(migrated.pragma('user_version', { simple: true })).toBe(8)
+      expect(migrated.pragma('user_version', { simple: true })).toBe(10)
       migrated.close()
     } finally {
       rmSync(directory, { recursive: true, force: true })
@@ -137,7 +291,7 @@ describe('migraciones SQLite', () => {
         expect(
           migrated.prepare('SELECT metadata_refreshed_at FROM provider_ownerships').pluck().get()
         ).toBeNull()
-        expect(migrated.pragma('user_version', { simple: true })).toBe(8)
+        expect(migrated.pragma('user_version', { simple: true })).toBe(10)
         migrated.close()
       } finally {
         rmSync(directory, { recursive: true, force: true })
@@ -223,7 +377,7 @@ describe('migraciones SQLite', () => {
     db.prepare("INSERT INTO achievements (game_id, name) VALUES (?, 'Primer paso')").run(gameId)
 
     expect(db.pragma('foreign_keys', { simple: true })).toBe(1)
-    expect(db.pragma('user_version', { simple: true })).toBe(8)
+    expect(db.pragma('user_version', { simple: true })).toBe(10)
     expect(db.prepare('SELECT name FROM achievements').pluck().get()).toBe('Primer paso')
     expect(() =>
       db.prepare("INSERT INTO achievements (game_id, name) VALUES (999, 'Huérfano')").run()
@@ -276,7 +430,7 @@ describe('migraciones SQLite', () => {
 
       const second = openDatabase(file)
       expect(second.prepare('SELECT title FROM games').pluck().all()).toEqual(['Portal'])
-      expect(second.pragma('user_version', { simple: true })).toBe(8)
+      expect(second.pragma('user_version', { simple: true })).toBe(10)
       second.close()
     } finally {
       rmSync(directory, { recursive: true, force: true })
@@ -307,7 +461,7 @@ describe('migraciones SQLite', () => {
       expect(
         migrated.prepare('SELECT provider_unlocked, provider_unlocked_at FROM achievements').get()
       ).toEqual({ provider_unlocked: 1, provider_unlocked_at: '2026-09-06' })
-      expect(migrated.pragma('user_version', { simple: true })).toBe(8)
+      expect(migrated.pragma('user_version', { simple: true })).toBe(10)
       migrated.close()
     } finally {
       rmSync(directory, { recursive: true, force: true })
@@ -364,7 +518,7 @@ describe('migraciones SQLite', () => {
       expect(
         migrated.prepare('SELECT metadata_refreshed_at FROM provider_ownerships').pluck().get()
       ).toBeNull()
-      expect(migrated.pragma('user_version', { simple: true })).toBe(8)
+      expect(migrated.pragma('user_version', { simple: true })).toBe(10)
       migrated.close()
     } finally {
       rmSync(directory, { recursive: true, force: true })

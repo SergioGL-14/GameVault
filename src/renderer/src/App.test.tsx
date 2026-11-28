@@ -24,6 +24,7 @@ const game: Game = {
   description: '',
   status: 'pendiente',
   playtimeMinutes: 0,
+  lastPlayedAt: null,
   rating: null,
   notes: '',
   coverUrl: null,
@@ -197,6 +198,65 @@ async function expectNoAccessibilityViolations(): Promise<void> {
     result.violations.map(({ id, nodes }) => ({ id, targets: nodes.map((node) => node.target) }))
   ).toEqual([])
 }
+
+describe('manual playtime editing', () => {
+  it.each([
+    ['without editing', undefined, undefined],
+    ['with a positive value', '75', 75],
+    ['with explicit zero', '0', 0]
+  ])('saves %s', async (_label, edit, expected) => {
+    const api = createApi([{ ...game, playtimeMinutes: 15 }])
+    await openEditor(api)
+    if (edit !== undefined) {
+      fireEvent.change(screen.getByLabelText('Tiempo jugado (minutos)'), {
+        target: { value: edit }
+      })
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }))
+    await waitFor(() => expect(api.updateGame).toHaveBeenCalledOnce())
+    const input = vi.mocked(api.updateGame).mock.calls[0][1]
+    if (expected === undefined) expect(input).not.toHaveProperty('playtimeMinutes')
+    else expect(input.playtimeMinutes).toBe(expected)
+  })
+
+  it.each([false, true])('toggles showcased=%s without assigning playtime', async (showcased) => {
+    const api = createApi([{ ...game, showcased, playtimeMinutes: 15 }])
+    await renderLibrary(api)
+    fireEvent.click(await screen.findByRole('button', { name: /Celeste/ }))
+    fireEvent.click(
+      screen.getByRole('button', { name: showcased ? '★ En el expositor' : '★ Destacar' })
+    )
+    await waitFor(() => expect(api.updateGame).toHaveBeenCalledOnce())
+    expect(vi.mocked(api.updateGame).mock.calls[0][1]).not.toHaveProperty('playtimeMinutes')
+    expect(vi.mocked(api.updateGame).mock.calls[0][1].showcased).toBe(!showcased)
+  })
+})
+
+describe('last played activity', () => {
+  it('displays known activity in a semantic time element', async () => {
+    const timestamp = '2024-01-01T12:34:00.000Z'
+    const api = createApi([{ ...game, lastPlayedAt: timestamp }])
+    await renderLibrary(api)
+    fireEvent.click(await screen.findByRole('button', { name: /Celeste/ }))
+    const label = screen.getByText('Última actividad')
+    const value = label.nextElementSibling
+    const time = value?.querySelector('time')
+    expect(time?.getAttribute('datetime')).toBe(timestamp)
+    expect(time?.textContent).toBe(
+      new Date(timestamp).toLocaleString('es-ES', {
+        dateStyle: 'medium',
+        timeStyle: 'short'
+      })
+    )
+  })
+
+  it('displays Sin datos when activity is unknown', async () => {
+    const api = createApi([game])
+    await renderLibrary(api)
+    fireEvent.click(await screen.findByRole('button', { name: /Celeste/ }))
+    expect(screen.getByText('Última actividad').nextElementSibling?.textContent).toBe('Sin datos')
+  })
+})
 
 afterEach(() => {
   cleanup()
@@ -454,6 +514,7 @@ describe('critical library flows', () => {
       ...providerGame,
       title: 'Portal',
       description: 'Descripción de Steam',
+      playtimeMinutes: 77,
       coverUrl: 'gamevault-image://local/123e4567-e89b-42d3-a456-426614174000.jpg'
     }
     let completeRefresh!: (value: Awaited<ReturnType<GameVaultApi['refreshSteamMetadata']>>) => void
@@ -523,6 +584,7 @@ describe('critical library flows', () => {
         (screen.getByRole('button', { name: 'Guardar cambios' }) as HTMLButtonElement).disabled
       ).toBe(false)
     )
+    expect((screen.getByLabelText('Tiempo jugado (minutos)') as HTMLInputElement).value).toBe('77')
     fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }))
 
     await waitFor(() =>
@@ -536,6 +598,7 @@ describe('critical library flows', () => {
         })
       )
     )
+    expect(vi.mocked(api.updateGame).mock.calls[0][1]).not.toHaveProperty('playtimeMinutes')
   })
 
   it('reconciles persisted metadata before re-enabling saves after a local refresh failure', async () => {

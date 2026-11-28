@@ -96,6 +96,48 @@ function setup(): {
 }
 
 describe('Steam library refresh', () => {
+  it('imports confirmed activity without accumulating snapshots or replacing manual playtime', async () => {
+    const { refresh, repo, provider } = setup()
+    provider.getLibraryGames.mockResolvedValue([
+      { appId: 400, title: 'Portal', playtimeMinutes: 60, lastPlayedAt: '2024-01-01T00:00:00.000Z' }
+    ])
+    await refresh.connectWithApiKey('profile', 'secret')
+    const firstPreview = await refresh.preview()
+    if (!firstPreview.ok) throw new Error('preview failed')
+    expect(repo.listGames()).toEqual([])
+    const first = await refresh.apply({ previewId: firstPreview.value.previewId, resolutions: [] })
+    if (!first.ok) throw new Error('apply failed')
+    expect(first.value.games[0].playtimeMinutes).toBe(60)
+    expect(first.value.games[0].lastPlayedAt).toBe('2024-01-01T00:00:00.000Z')
+    const id = first.value.games[0].id
+
+    provider.getLibraryGames.mockResolvedValue([
+      { appId: 400, title: 'Portal', playtimeMinutes: 90, lastPlayedAt: '2025-01-01T00:00:00.000Z' }
+    ])
+    const secondPreview = await refresh.preview()
+    if (!secondPreview.ok) throw new Error('preview failed')
+    expect(repo.getGame(id)?.playtimeMinutes).toBe(60)
+    expect(repo.getGame(id)?.lastPlayedAt).toBe('2024-01-01T00:00:00.000Z')
+    const second = await refresh.apply({
+      previewId: secondPreview.value.previewId,
+      resolutions: []
+    })
+    if (!second.ok) throw new Error('apply failed')
+    expect(second.value.games[0].playtimeMinutes).toBe(90)
+    expect(second.value.games[0].lastPlayedAt).toBe('2025-01-01T00:00:00.000Z')
+
+    repo.updateGame(id, { title: 'Portal', status: 'pendiente', playtimeMinutes: 25 })
+    provider.getLibraryGames.mockResolvedValue([
+      { appId: 400, title: 'Portal', playtimeMinutes: 150 }
+    ])
+    const thirdPreview = await refresh.preview()
+    if (!thirdPreview.ok) throw new Error('preview failed')
+    const third = await refresh.apply({ previewId: thirdPreview.value.previewId, resolutions: [] })
+    if (!third.ok) throw new Error('apply failed')
+    expect(third.value.games[0].playtimeMinutes).toBe(25)
+    expect(repo.getStats().totalPlaytimeMinutes).toBe(25)
+  })
+
   it('connects without returning the key and requires explicit preview', async () => {
     const { refresh, provider } = setup()
     const result = await refresh.connectWithApiKey('profile', 'secret')

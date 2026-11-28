@@ -18,6 +18,7 @@ export interface Game {
   description: string
   status: GameStatus
   playtimeMinutes: number
+  lastPlayedAt: string | null
   rating: number | null
   notes: string
   coverUrl: string | null
@@ -42,6 +43,7 @@ export interface GameInput {
   title: string
   description?: string
   status: GameStatus
+  /** On update, supplying playtime assigns it manually; omitting it preserves the current value. */
   playtimeMinutes?: number
   rating?: number | null
   notes?: string

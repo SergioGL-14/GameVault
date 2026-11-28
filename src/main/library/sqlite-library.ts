@@ -41,6 +41,8 @@ type Row = {
   description: string
   status: GameStatus
   playtime_minutes: number
+  last_played_at: string | null
+  playtime_manual_override: number
   rating: number | null
   notes: string
   cover_url: string | null
@@ -102,6 +104,7 @@ function toGame(row: Row, ownedOn: Game['ownedOn'] = []): Game {
     description: row.description,
     status: row.status,
     playtimeMinutes: row.playtime_minutes,
+    lastPlayedAt: row.last_played_at,
     rating: row.rating,
     notes: row.notes,
     coverUrl: row.cover_url,
@@ -169,11 +172,11 @@ export interface LibraryRepository {
 export function createLibraryRepository(db: Database.Database): LibraryRepository {
   const insertGame = db.prepare(
     `INSERT INTO games (
-       source, catalog_id, title, description, status, playtime_minutes, rating, notes,
+       source, catalog_id, title, description, status, playtime_minutes, playtime_manual_override, rating, notes,
        cover_url, background_url, screenshots, released_at, developers, publishers,
        genres, platforms, website, metacritic, metadata_overrides, showcased, completed_at
      ) VALUES (
-       @source, @catalog_id, @title, @description, @status, @playtime_minutes, @rating, @notes,
+       @source, @catalog_id, @title, @description, @status, @playtime_minutes, @playtime_manual_override, @rating, @notes,
        @cover_url, @background_url, @screenshots, @released_at, @developers, @publishers,
        @genres, @platforms, @website, @metacritic, @metadata_overrides, @showcased, @completed_at
      )`
@@ -181,7 +184,8 @@ export function createLibraryRepository(db: Database.Database): LibraryRepositor
   const updateGameStmt = db.prepare(
     `UPDATE games SET
        source = @source, catalog_id = @catalog_id, title = @title, description = @description,
-       status = @status, playtime_minutes = @playtime_minutes, rating = @rating, notes = @notes,
+       status = @status, playtime_minutes = @playtime_minutes,
+       playtime_manual_override = @playtime_manual_override, rating = @rating, notes = @notes,
        cover_url = @cover_url, background_url = @background_url, screenshots = @screenshots,
        released_at = @released_at, developers = @developers, publishers = @publishers,
        genres = @genres, platforms = @platforms, website = @website, metacritic = @metacritic,
@@ -190,8 +194,15 @@ export function createLibraryRepository(db: Database.Database): LibraryRepositor
      WHERE id = @id`
   )
   const deleteGameStmt = db.prepare('DELETE FROM games WHERE id = ?')
-  const getGameStmt = db.prepare('SELECT * FROM games WHERE id = ?')
-  const listGamesStmt = db.prepare('SELECT * FROM games ORDER BY title COLLATE NOCASE')
+  const lastPlayedExpression = `(
+    SELECT MAX(activity.provider_last_played_at)
+    FROM provider_ownerships activity
+    WHERE activity.game_id = g.id
+  ) AS last_played_at`
+  const getGameStmt = db.prepare(`SELECT g.*, ${lastPlayedExpression} FROM games g WHERE g.id = ?`)
+  const listGamesStmt = db.prepare(
+    `SELECT g.*, ${lastPlayedExpression} FROM games g ORDER BY g.title COLLATE NOCASE`
+  )
   const getAchievementStmt = db.prepare('SELECT * FROM achievements WHERE id = ?')
   const listAchievementsStmt = db.prepare(
     'SELECT * FROM achievements WHERE game_id = ? ORDER BY name COLLATE NOCASE, id'
@@ -236,7 +247,8 @@ export function createLibraryRepository(db: Database.Database): LibraryRepositor
   function gameValues(
     input: GameInput,
     existingCompletedAt: string | null,
-    metadataOverrides: ReadonlySet<CatalogMetadataField> = new Set()
+    metadataOverrides: ReadonlySet<CatalogMetadataField> = new Set(),
+    playtimeManualOverride = input.playtimeMinutes !== undefined
   ): Record<string, unknown> {
     const justCompleted = input.status === 'completado' && existingCompletedAt === null
     const noLongerCompleted = input.status !== 'completado' && existingCompletedAt !== null
@@ -247,6 +259,7 @@ export function createLibraryRepository(db: Database.Database): LibraryRepositor
       description: input.description ?? '',
       status: input.status,
       playtime_minutes: input.playtimeMinutes ?? 0,
+      playtime_manual_override: playtimeManualOverride ? 1 : 0,
       rating: input.rating ?? null,
       notes: input.notes ?? '',
       cover_url: input.coverUrl ?? null,
@@ -273,10 +286,16 @@ export function createLibraryRepository(db: Database.Database): LibraryRepositor
     id: number,
     input: GameInput,
     existing: Row,
-    metadataOverrides: ReadonlySet<CatalogMetadataField>
+    metadataOverrides: ReadonlySet<CatalogMetadataField>,
+    playtimeManualOverride = existing.playtime_manual_override === 1
   ): Game {
     updateGameStmt.run({
-      ...gameValues(input, existing.completed_at, metadataOverrides),
+      ...gameValues(
+        { ...input, playtimeMinutes: input.playtimeMinutes ?? existing.playtime_minutes },
+        existing.completed_at,
+        metadataOverrides,
+        playtimeManualOverride
+      ),
       id
     })
     return currentGame(id)
@@ -356,7 +375,13 @@ export function createLibraryRepository(db: Database.Database): LibraryRepositor
           overrides.add(field)
         }
       }
-      return writeGame(id, input, existing, overrides)
+      return writeGame(
+        id,
+        input,
+        existing,
+        overrides,
+        existing.playtime_manual_override === 1 || input.playtimeMinutes !== undefined
+      )
     },
 
     deleteGame(id: number): void {
@@ -549,6 +574,15 @@ export function createLibraryRepository(db: Database.Database): LibraryRepositor
             throw new Error('Dos aplicaciones de Steam no pueden asociarse con la misma ficha')
           }
         }
+        const affectedGameIds = new Set(
+          (
+            db
+              .prepare(
+                'SELECT DISTINCT game_id FROM provider_ownerships WHERE external_account_id = ?'
+              )
+              .all(account.id) as { game_id: number }[]
+          ).map(({ game_id }) => game_id)
+        )
         db.prepare('UPDATE provider_ownerships SET active = 0 WHERE external_account_id = ?').run(
           account.id
         )
@@ -567,22 +601,59 @@ export function createLibraryRepository(db: Database.Database): LibraryRepositor
           } else if (!getGameStmt.get(gameId)) {
             throw new Error(`Juego ${gameId} no encontrado`)
           }
+          affectedGameIds.add(gameId)
           db.prepare(
             `INSERT INTO provider_ownerships
                (external_account_id, game_id, provider_game_id, provider_title, active,
-                first_seen_at, last_seen_at)
-             VALUES (?, ?, ?, ?, 1, ?, ?)
+                first_seen_at, last_seen_at, provider_playtime_minutes, provider_last_played_at)
+             VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)
               ON CONFLICT(external_account_id, provider_game_id) DO UPDATE SET
                 game_id = excluded.game_id,
                 provider_title = excluded.provider_title,
                 active = 1,
                 last_seen_at = excluded.last_seen_at,
+                provider_playtime_minutes = COALESCE(
+                  excluded.provider_playtime_minutes,
+                  provider_ownerships.provider_playtime_minutes
+                ),
+                provider_last_played_at = COALESCE(
+                  excluded.provider_last_played_at,
+                  provider_ownerships.provider_last_played_at
+                ),
                 metadata_refreshed_at = CASE
                   WHEN provider_ownerships.game_id = excluded.game_id
                     THEN provider_ownerships.metadata_refreshed_at
                   ELSE NULL
                 END`
-          ).run(account.id, gameId, String(game.appId), game.title, refreshedAt, refreshedAt)
+          ).run(
+            account.id,
+            gameId,
+            String(game.appId),
+            game.title,
+            refreshedAt,
+            refreshedAt,
+            game.playtimeMinutes ?? null,
+            game.lastPlayedAt ?? null
+          )
+        }
+        const totalPlaytime = db.prepare(
+          `SELECT COALESCE(SUM(po.provider_playtime_minutes), 0) AS total
+           FROM games g
+           LEFT JOIN provider_ownerships po ON po.game_id = g.id
+           WHERE g.id = ? AND g.playtime_manual_override = 0
+           GROUP BY g.id`
+        )
+        const updatePlaytime = db.prepare(
+          `UPDATE games SET playtime_minutes = ?
+           WHERE id = ? AND playtime_manual_override = 0 AND playtime_minutes <> ?`
+        )
+        for (const gameId of affectedGameIds) {
+          const result = totalPlaytime.get(gameId) as { total: number } | undefined
+          if (!result) continue
+          if (!Number.isSafeInteger(result.total) || result.total < 0) {
+            throw new Error(`Tiempo de juego total inválido para el juego ${gameId}`)
+          }
+          updatePlaytime.run(result.total, gameId, result.total)
         }
         db.prepare('UPDATE external_accounts SET last_refreshed_at = ? WHERE id = ?').run(
           refreshedAt,
@@ -666,7 +737,7 @@ export function createLibraryRepository(db: Database.Database): LibraryRepositor
       return db.transaction(() => {
         const row = db
           .prepare(
-            `SELECT g.*, po.id AS ownership_id, po.provider_title FROM games g
+            `SELECT g.*, ${lastPlayedExpression}, po.id AS ownership_id, po.provider_title FROM games g
              JOIN provider_ownerships po ON po.game_id = g.id
              JOIN external_accounts ea ON ea.id = po.external_account_id
              WHERE ea.provider = 'steam' AND ea.connected = 1 AND po.provider_game_id = ?`
