@@ -1,7 +1,17 @@
 import { describe, expect, it, vi } from 'vitest'
+import type { SteamOwnedGame } from '../../steam/model'
 import { createSteamAccountProvider, parseSteamIdentity } from './web-api'
 
 const STEAM_ID = '76561198000000000'
+
+function libraryGames(entry: Record<string, unknown>): Promise<SteamOwnedGame[]> {
+  const provider = createSteamAccountProvider(
+    vi.fn(
+      async () => new Response(JSON.stringify({ response: { games: [entry] } }))
+    ) as typeof fetch
+  )
+  return provider.getLibraryGames(STEAM_ID, { kind: 'api-key', value: 'key' })
+}
 
 describe('Steam identity', () => {
   it.each([
@@ -80,7 +90,12 @@ describe('official Steam account provider', () => {
           response: {
             game_count: 2,
             games: [
-              { appid: 400, name: 'Portal', playtime_forever: 999 },
+              {
+                appid: 400,
+                name: 'Portal',
+                playtime_forever: 999,
+                rtime_last_played: 1_700_000_000
+              },
               { appid: 620, name: 'Portal 2' }
             ]
           }
@@ -93,12 +108,135 @@ describe('official Steam account provider', () => {
     )
 
     expect(games).toEqual([
-      { appId: 400, title: 'Portal' },
+      {
+        appId: 400,
+        title: 'Portal',
+        playtimeMinutes: 999,
+        lastPlayedAt: new Date(1_700_000_000 * 1000).toISOString()
+      },
       { appId: 620, title: 'Portal 2' }
     ])
     const url = String(fetcher.mock.calls[0][0])
     expect(url).toContain('include_appinfo=true')
     expect(url).toContain('include_played_free_games=true')
+  })
+
+  it('keeps a positive playtime in minutes', async () => {
+    await expect(
+      libraryGames({ appid: 400, name: 'Portal', playtime_forever: 120 })
+    ).resolves.toEqual([{ appId: 400, title: 'Portal', playtimeMinutes: 120 }])
+  })
+
+  it('keeps zero minutes as a valid playtime', async () => {
+    await expect(
+      libraryGames({ appid: 400, name: 'Portal', playtime_forever: 0 })
+    ).resolves.toEqual([{ appId: 400, title: 'Portal', playtimeMinutes: 0 }])
+  })
+
+  it('converts a Unix timestamp to an ISO 8601 UTC instant', async () => {
+    await expect(
+      libraryGames({ appid: 400, name: 'Portal', rtime_last_played: 1_700_000_000 })
+    ).resolves.toEqual([{ appId: 400, title: 'Portal', lastPlayedAt: '2023-11-14T22:13:20.000Z' }])
+  })
+
+  it('omits playtime and last activity when Steam omits them', async () => {
+    await expect(libraryGames({ appid: 400, name: 'Portal' })).resolves.toEqual([
+      { appId: 400, title: 'Portal' }
+    ])
+  })
+
+  it('treats a zero last-activity timestamp as unknown', async () => {
+    await expect(
+      libraryGames({ appid: 400, name: 'Portal', rtime_last_played: 0 })
+    ).resolves.toEqual([{ appId: 400, title: 'Portal' }])
+  })
+
+  const invalidPlaytimes: [string, unknown][] = [
+    ['negative', -1],
+    ['fractional', 1.5],
+    ['a string', '120'],
+    ['null', null],
+    ['above the 32-bit range', 2_147_483_648]
+  ]
+
+  it.each(invalidPlaytimes)('omits a playtime that is %s', async (_label, playtime) => {
+    await expect(
+      libraryGames({ appid: 400, name: 'Portal', playtime_forever: playtime })
+    ).resolves.toEqual([{ appId: 400, title: 'Portal' }])
+  })
+
+  const invalidLastPlayed: [string, unknown][] = [
+    ['negative', -1],
+    ['fractional', 1.5],
+    ['a string', '1700000000'],
+    ['null', null],
+    ['above the 32-bit range', 4_294_967_296]
+  ]
+
+  it.each(invalidLastPlayed)('omits a last activity that is %s', async (_label, lastPlayed) => {
+    await expect(
+      libraryGames({ appid: 400, name: 'Portal', rtime_last_played: lastPlayed })
+    ).resolves.toEqual([{ appId: 400, title: 'Portal' }])
+  })
+
+  it('keeps ownership when the activity field is invalid', async () => {
+    await expect(
+      libraryGames({ appid: 400, name: 'Portal', playtime_forever: 30, rtime_last_played: -5 })
+    ).resolves.toEqual([{ appId: 400, title: 'Portal', playtimeMinutes: 30 }])
+  })
+
+  it('captures activity for a web session', async () => {
+    const fetcher = vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const requestUrl = new URL(String(url))
+      expect(requestUrl.searchParams.get('access_token')).toBe('web-token')
+      expect(new Headers(init?.headers).has('x-webapi-key')).toBe(false)
+      return new Response(
+        JSON.stringify({
+          response: {
+            games: [
+              { appid: 400, name: 'Portal', playtime_forever: 45, rtime_last_played: 1_700_000_000 }
+            ]
+          }
+        })
+      )
+    })
+    const provider = createSteamAccountProvider(fetcher as typeof fetch)
+
+    await expect(
+      provider.getLibraryGames(STEAM_ID, { kind: 'web-session', value: 'web-token' })
+    ).resolves.toEqual([
+      {
+        appId: 400,
+        title: 'Portal',
+        playtimeMinutes: 45,
+        lastPlayedAt: new Date(1_700_000_000 * 1000).toISOString()
+      }
+    ])
+  })
+
+  it('requests GetOwnedGames exactly once while capturing activity', async () => {
+    const fetcher = vi.fn(async (url: string | URL) => {
+      void url
+      return new Response(
+        JSON.stringify({
+          response: {
+            games: [
+              {
+                appid: 400,
+                name: 'Portal',
+                playtime_forever: 10,
+                rtime_last_played: 1_700_000_000
+              }
+            ]
+          }
+        })
+      )
+    })
+    const provider = createSteamAccountProvider(fetcher as typeof fetch)
+
+    await provider.getLibraryGames(STEAM_ID, { kind: 'api-key', value: 'key' })
+    expect(fetcher).toHaveBeenCalledOnce()
+    expect(String(fetcher.mock.calls[0][0])).toContain('/IPlayerService/GetOwnedGames/v1/')
   })
 
   it('accepts an explicitly counted empty snapshot for user confirmation', async () => {

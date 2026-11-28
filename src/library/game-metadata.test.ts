@@ -14,6 +14,7 @@ const game: Game = {
   description: '',
   status: 'jugando',
   playtimeMinutes: 120,
+  lastPlayedAt: null,
   rating: 9,
   notes: 'Conservar',
   coverUrl: null,

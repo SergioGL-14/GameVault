@@ -27,6 +27,7 @@ const game = {
   description: '',
   status: 'pendiente' as const,
   playtimeMinutes: 0,
+  lastPlayedAt: null,
   rating: null,
   notes: '',
   coverUrl: null,

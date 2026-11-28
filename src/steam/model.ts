@@ -5,10 +5,16 @@ export interface SteamProfile {
   avatarUrl: string | null
 }
 
-/** Minimal owned-game data used to reconcile a Steam library snapshot. */
+/**
+ * Minimal owned-game data used to reconcile a Steam library snapshot.
+ * Playtime and last activity are optional because Steam omits them for some
+ * entries; absence means unknown, not zero minutes or a known date.
+ */
 export interface SteamOwnedGame {
   appId: number
   title: string
+  playtimeMinutes?: number
+  lastPlayedAt?: string
 }
 
 export interface SteamAchievement {

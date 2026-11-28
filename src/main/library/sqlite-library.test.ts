@@ -15,6 +15,41 @@ function makeRepo(): LibraryRepository {
 const baseInput: GameInput = { title: 'Hollow Knight', status: 'jugando' }
 
 describe('repositorio de juegos', () => {
+  it('tracks explicit playtime assignments while preserving omitted values and protection', () => {
+    const db = openDatabase(':memory:')
+    try {
+      const repo = createLibraryRepository(db)
+      const row = (id: number): unknown =>
+        db
+          .prepare('SELECT playtime_minutes, playtime_manual_override FROM games WHERE id = ?')
+          .get(id)
+      const omitted = repo.createGame({ title: 'Omitted', status: 'pendiente' })
+      const positive = repo.createGame({
+        title: 'Positive',
+        status: 'pendiente',
+        playtimeMinutes: 20
+      })
+      const zero = repo.createGame({ title: 'Zero', status: 'pendiente', playtimeMinutes: 0 })
+      expect(row(omitted.id)).toEqual({ playtime_minutes: 0, playtime_manual_override: 0 })
+      expect(row(positive.id)).toEqual({ playtime_minutes: 20, playtime_manual_override: 1 })
+      expect(row(zero.id)).toEqual({ playtime_minutes: 0, playtime_manual_override: 1 })
+      repo.updateGame(omitted.id, { title: 'Renamed', status: 'jugando' })
+      expect(row(omitted.id)).toEqual({ playtime_minutes: 0, playtime_manual_override: 0 })
+      db.prepare('UPDATE games SET playtime_minutes = 37 WHERE id = ?').run(omitted.id)
+      repo.updateGame(omitted.id, { title: 'Other edit', status: 'jugando' })
+      expect(row(omitted.id)).toEqual({ playtime_minutes: 37, playtime_manual_override: 0 })
+      repo.updateGame(omitted.id, { title: 'Renamed', status: 'jugando', playtimeMinutes: 9 })
+      expect(row(omitted.id)).toEqual({ playtime_minutes: 9, playtime_manual_override: 1 })
+      repo.updateGame(omitted.id, { title: 'Renamed', status: 'jugando', playtimeMinutes: 0 })
+      repo.updateGame(omitted.id, { title: 'Renamed again', status: 'jugando' })
+      expect(row(omitted.id)).toEqual({ playtime_minutes: 0, playtime_manual_override: 1 })
+      repo.updateGame(positive.id, { title: 'Positive', status: 'jugando' })
+      expect(row(positive.id)).toEqual({ playtime_minutes: 20, playtime_manual_override: 1 })
+    } finally {
+      db.close()
+    }
+  })
+
   it('reconciles an existing manual title instead of creating a duplicate', () => {
     const repo = makeRepo()
     const first = repo.addGame({ title: 'Portal', status: 'jugando', notes: 'Conservar' })
@@ -206,7 +241,7 @@ describe('repositorio de juegos', () => {
     })
     expect(updated.status).toBe('completado')
     expect(updated.rating).toBeNull()
-    expect(updated.playtimeMinutes).toBe(0)
+    expect(updated.playtimeMinutes).toBe(120)
     expect(updated.showcased).toBe(true)
     expect(updated.completedAt).not.toBeNull()
   })
@@ -381,6 +416,451 @@ describe('propiedad externa', () => {
     personaName: 'Jugador Steam',
     avatarUrl: null
   }
+
+  it('derives the latest activity across retained accounts and follows reassignment', () => {
+    const db = openDatabase(':memory:')
+    try {
+      const repo = createLibraryRepository(db)
+      const first = repo.createGame({ title: 'First', status: 'pendiente', playtimeMinutes: 10 })
+      const second = repo.createGame({ title: 'Second', status: 'pendiente' })
+      const early = '2023-01-01T12:00:00.000Z'
+      const later = '2024-01-01T12:00:00.000Z'
+      const latest = '2025-01-01T12:00:00.000Z'
+      expect(first.lastPlayedAt).toBeNull()
+      repo.connectSteamAccount(steamProfile)
+      repo.applySteamOwnershipSnapshot(
+        [{ appId: 400, title: 'Portal', lastPlayedAt: early }],
+        [{ appId: 400, gameId: first.id }]
+      )
+      expect(repo.getGame(first.id)?.lastPlayedAt).toBe(early)
+      repo.applySteamOwnershipSnapshot(
+        [{ appId: 400, title: 'Portal', lastPlayedAt: later }],
+        [{ appId: 400, gameId: first.id }]
+      )
+      repo.applySteamOwnershipSnapshot(
+        [{ appId: 400, title: 'Portal' }],
+        [{ appId: 400, gameId: first.id }]
+      )
+      expect(repo.getGame(first.id)?.lastPlayedAt).toBe(later)
+      repo.disconnectSteamAccount()
+      expect(repo.getGame(first.id)?.lastPlayedAt).toBe(later)
+      repo.connectSteamAccount({ ...steamProfile, steamId: '76561198000000001' })
+      repo.applySteamOwnershipSnapshot(
+        [{ appId: 400, title: 'Portal', lastPlayedAt: latest }],
+        [{ appId: 400, gameId: first.id }]
+      )
+      expect(repo.getGame(first.id)?.lastPlayedAt).toBe(latest)
+      expect(repo.getGame(first.id)?.playtimeMinutes).toBe(10)
+      const enriched = repo.applySteamMetadata(400, {
+        source: 'steam',
+        catalogId: 400,
+        title: 'Portal',
+        description: '',
+        coverUrl: null,
+        backgroundUrl: null,
+        screenshots: [],
+        releasedAt: null,
+        developers: [],
+        publishers: [],
+        genres: [],
+        platforms: [],
+        website: null,
+        metacritic: null
+      })
+      expect(enriched.lastPlayedAt).toBe(latest)
+      repo.applySteamOwnershipSnapshot([], [])
+      expect(repo.getGame(first.id)?.lastPlayedAt).toBe(latest)
+      repo.applySteamOwnershipSnapshot(
+        [{ appId: 400, title: 'Portal' }],
+        [{ appId: 400, gameId: second.id }]
+      )
+      expect(repo.getGame(first.id)?.lastPlayedAt).toBe(later)
+      expect(repo.getGame(second.id)?.lastPlayedAt).toBe(latest)
+      for (const game of repo.listGames()) {
+        expect(game.lastPlayedAt).toBe(repo.getGame(game.id)?.lastPlayedAt)
+      }
+    } finally {
+      db.close()
+    }
+  })
+
+  it('calculates effective playtime from the latest snapshot, including zero and missing evidence', () => {
+    const db = openDatabase(':memory:')
+    try {
+      const repo = createLibraryRepository(db)
+      repo.connectSteamAccount(steamProfile)
+      repo.applySteamOwnershipSnapshot(
+        [{ appId: 400, title: 'Portal', playtimeMinutes: 120 }],
+        [{ appId: 400, gameId: null }]
+      )
+      const id = repo.listGames()[0].id
+      const apply = (playtimeMinutes?: number): void => {
+        repo.applySteamOwnershipSnapshot(
+          [{ appId: 400, title: 'Portal', playtimeMinutes }],
+          [{ appId: 400, gameId: id }]
+        )
+      }
+      expect(repo.getGame(id)?.playtimeMinutes).toBe(120)
+      apply(200)
+      apply(200)
+      expect(repo.getGame(id)?.playtimeMinutes).toBe(200)
+      apply(45)
+      apply()
+      expect(repo.getGame(id)?.playtimeMinutes).toBe(45)
+      expect(repo.getStats().totalPlaytimeMinutes).toBe(45)
+      repo.disconnectSteamAccount()
+      expect(repo.getGame(id)?.playtimeMinutes).toBe(45)
+      repo.connectSteamAccount(steamProfile)
+      repo.applySteamOwnershipSnapshot([], [])
+      expect(repo.getGame(id)?.playtimeMinutes).toBe(45)
+      apply(0)
+      expect(repo.getGame(id)?.playtimeMinutes).toBe(0)
+      expect(repo.getStats().totalPlaytimeMinutes).toBe(0)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('sums retained ownerships from different accounts and moves only the reassigned evidence', () => {
+    const db = openDatabase(':memory:')
+    try {
+      const repo = createLibraryRepository(db)
+      const first = repo.createGame({ title: 'First', status: 'pendiente' })
+      const second = repo.createGame({ title: 'Second', status: 'pendiente' })
+      repo.connectSteamAccount(steamProfile)
+      repo.applySteamOwnershipSnapshot(
+        [{ appId: 400, title: 'Portal', playtimeMinutes: 70 }],
+        [{ appId: 400, gameId: first.id }]
+      )
+      repo.connectSteamAccount({ ...steamProfile, steamId: '76561198000000001' })
+      repo.applySteamOwnershipSnapshot(
+        [{ appId: 400, title: 'Portal', playtimeMinutes: 30 }],
+        [{ appId: 400, gameId: first.id }]
+      )
+      expect(repo.getGame(first.id)?.playtimeMinutes).toBe(100)
+      repo.applySteamOwnershipSnapshot(
+        [{ appId: 400, title: 'Portal' }],
+        [{ appId: 400, gameId: second.id }]
+      )
+      expect(repo.getGame(first.id)?.playtimeMinutes).toBe(70)
+      expect(repo.getGame(second.id)?.playtimeMinutes).toBe(30)
+      expect(repo.getStats().totalPlaytimeMinutes).toBe(100)
+      repo.applySteamOwnershipSnapshot([], [])
+      expect(repo.getGame(second.id)?.playtimeMinutes).toBe(30)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('retains automatic playtime through metadata enrichment and rolls back failed snapshots', () => {
+    const db = openDatabase(':memory:')
+    try {
+      const repo = createLibraryRepository(db)
+      repo.connectSteamAccount(steamProfile)
+      repo.applySteamOwnershipSnapshot(
+        [{ appId: 400, title: 'Portal', playtimeMinutes: 50 }],
+        [{ appId: 400, gameId: null }]
+      )
+      const id = repo.listGames()[0].id
+      repo.applySteamMetadata(400, {
+        source: 'steam',
+        catalogId: 400,
+        title: 'Portal',
+        description: 'Description',
+        coverUrl: null,
+        backgroundUrl: null,
+        screenshots: [],
+        releasedAt: null,
+        developers: [],
+        publishers: [],
+        genres: [],
+        platforms: [],
+        website: null,
+        metacritic: null
+      })
+      expect(repo.getGame(id)?.playtimeMinutes).toBe(50)
+      expect(() =>
+        repo.applySteamOwnershipSnapshot(
+          [
+            { appId: 400, title: 'Portal', playtimeMinutes: 80 },
+            { appId: 620, title: 'Missing' }
+          ],
+          [
+            { appId: 400, gameId: id },
+            { appId: 620, gameId: 999 }
+          ]
+        )
+      ).toThrow()
+      expect(repo.getGame(id)?.playtimeMinutes).toBe(50)
+      expect(
+        db.prepare('SELECT provider_playtime_minutes FROM provider_ownerships').pluck().get()
+      ).toBe(50)
+      expect(repo.getStats().totalPlaytimeMinutes).toBe(50)
+    } finally {
+      db.close()
+    }
+  })
+
+  it.each([0, 111])('protects manual playtime %i while updating provider evidence', (manual) => {
+    const db = openDatabase(':memory:')
+    try {
+      const repo = createLibraryRepository(db)
+      const first = repo.createGame({
+        title: 'First',
+        status: 'pendiente',
+        playtimeMinutes: manual
+      })
+      const second = repo.createGame({
+        title: 'Second',
+        status: 'pendiente',
+        playtimeMinutes: manual
+      })
+      repo.connectSteamAccount(steamProfile)
+      repo.applySteamOwnershipSnapshot(
+        [{ appId: 400, title: 'Portal', playtimeMinutes: 10 }],
+        [{ appId: 400, gameId: first.id }]
+      )
+      repo.applySteamOwnershipSnapshot(
+        [{ appId: 400, title: 'Portal', playtimeMinutes: 20 }],
+        [{ appId: 400, gameId: second.id }]
+      )
+      expect(
+        db.prepare('SELECT provider_playtime_minutes FROM provider_ownerships').pluck().get()
+      ).toBe(20)
+      expect(repo.getGame(first.id)?.playtimeMinutes).toBe(manual)
+      expect(repo.getGame(second.id)?.playtimeMinutes).toBe(manual)
+      expect(repo.getStats().totalPlaytimeMinutes).toBe(manual * 2)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('preserves manual protection during reconciliation and metadata writes', () => {
+    const db = openDatabase(':memory:')
+    try {
+      const repo = createLibraryRepository(db)
+      const manual = repo.createGame({ title: 'Portal', status: 'pendiente', playtimeMinutes: 45 })
+      repo.addGame({ source: 'steam', catalogId: 400, title: 'Portal', status: 'pendiente' })
+      const detail: CatalogGameDetail = {
+        source: 'steam',
+        catalogId: 400,
+        title: 'Portal',
+        description: 'Description',
+        coverUrl: null,
+        backgroundUrl: null,
+        screenshots: [],
+        releasedAt: null,
+        developers: [],
+        publishers: [],
+        genres: [],
+        platforms: [],
+        website: null,
+        metacritic: null
+      }
+      repo.applyCatalogMetadata(manual.id, detail)
+      repo.connectSteamAccount(steamProfile)
+      repo.applySteamOwnershipSnapshot(
+        [
+          { appId: 400, title: 'Portal' },
+          { appId: 620, title: 'Portal 2', playtimeMinutes: 90 }
+        ],
+        [
+          { appId: 400, gameId: manual.id },
+          { appId: 620, gameId: null }
+        ]
+      )
+      repo.applySteamMetadata(400, detail)
+      expect(
+        db
+          .prepare(
+            'SELECT title, playtime_minutes, playtime_manual_override FROM games ORDER BY id'
+          )
+          .all()
+      ).toEqual([
+        { title: 'Portal', playtime_minutes: 45, playtime_manual_override: 1 },
+        { title: 'Portal 2', playtime_minutes: 90, playtime_manual_override: 0 }
+      ])
+    } finally {
+      db.close()
+    }
+  })
+
+  it('persists and independently updates provider activity without changing personal playtime', () => {
+    const db = openDatabase(':memory:')
+    try {
+      const repo = createLibraryRepository(db)
+      const game = repo.createGame({ title: 'Portal', status: 'jugando', playtimeMinutes: 123 })
+      repo.connectSteamAccount(steamProfile)
+      const resolution = [{ appId: 400, gameId: game.id }]
+      const activity = (): unknown =>
+        db
+          .prepare(
+            'SELECT provider_playtime_minutes, provider_last_played_at FROM provider_ownerships'
+          )
+          .get()
+
+      repo.applySteamOwnershipSnapshot([{ appId: 400, title: 'Portal' }], resolution)
+      expect(activity()).toEqual({ provider_playtime_minutes: null, provider_last_played_at: null })
+      repo.applySteamOwnershipSnapshot(
+        [
+          {
+            appId: 400,
+            title: 'Portal',
+            playtimeMinutes: 40,
+            lastPlayedAt: '2023-11-14T22:13:20.000Z'
+          }
+        ],
+        resolution
+      )
+      expect(activity()).toEqual({
+        provider_playtime_minutes: 40,
+        provider_last_played_at: '2023-11-14T22:13:20.000Z'
+      })
+      repo.applySteamOwnershipSnapshot([{ appId: 400, title: 'Portal' }], resolution)
+      expect(activity()).toEqual({
+        provider_playtime_minutes: 40,
+        provider_last_played_at: '2023-11-14T22:13:20.000Z'
+      })
+      repo.applySteamOwnershipSnapshot(
+        [{ appId: 400, title: 'Portal', playtimeMinutes: 0 }],
+        resolution
+      )
+      expect(activity()).toEqual({
+        provider_playtime_minutes: 0,
+        provider_last_played_at: '2023-11-14T22:13:20.000Z'
+      })
+      repo.applySteamOwnershipSnapshot(
+        [{ appId: 400, title: 'Portal', lastPlayedAt: '2024-01-01T00:00:00.000Z' }],
+        resolution
+      )
+      expect(activity()).toEqual({
+        provider_playtime_minutes: 0,
+        provider_last_played_at: '2024-01-01T00:00:00.000Z'
+      })
+      repo.applySteamOwnershipSnapshot(
+        [
+          {
+            appId: 400,
+            title: 'Portal',
+            playtimeMinutes: 80,
+            lastPlayedAt: '2025-01-01T00:00:00.000Z'
+          }
+        ],
+        resolution
+      )
+      expect(activity()).toEqual({
+        provider_playtime_minutes: 80,
+        provider_last_played_at: '2025-01-01T00:00:00.000Z'
+      })
+      expect(repo.getGame(game.id)?.playtimeMinutes).toBe(123)
+      expect(repo.getStats().totalPlaytimeMinutes).toBe(123)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('retains provider activity on disconnect, deactivation and reassignment', () => {
+    const db = openDatabase(':memory:')
+    try {
+      const repo = createLibraryRepository(db)
+      const first = repo.createGame({ title: 'Portal', status: 'pendiente', playtimeMinutes: 12 })
+      const second = repo.createGame({
+        title: 'Portal 2',
+        status: 'pendiente',
+        playtimeMinutes: 34
+      })
+      repo.connectSteamAccount(steamProfile)
+      repo.applySteamOwnershipSnapshot(
+        [
+          {
+            appId: 400,
+            title: 'Portal',
+            playtimeMinutes: 55,
+            lastPlayedAt: '2024-01-01T00:00:00.000Z'
+          }
+        ],
+        [{ appId: 400, gameId: first.id }]
+      )
+      const row = (): unknown =>
+        db
+          .prepare(
+            'SELECT game_id, active, provider_playtime_minutes, provider_last_played_at FROM provider_ownerships'
+          )
+          .get()
+      const expected = {
+        game_id: first.id,
+        active: 1,
+        provider_playtime_minutes: 55,
+        provider_last_played_at: '2024-01-01T00:00:00.000Z'
+      }
+      expect(row()).toEqual(expected)
+      repo.disconnectSteamAccount()
+      expect(row()).toEqual(expected)
+      repo.connectSteamAccount(steamProfile)
+      repo.applySteamOwnershipSnapshot([], [])
+      expect(row()).toEqual({ ...expected, active: 0 })
+      repo.applySteamOwnershipSnapshot(
+        [{ appId: 400, title: 'Portal' }],
+        [{ appId: 400, gameId: second.id }]
+      )
+      expect(row()).toEqual({ ...expected, game_id: second.id })
+      expect(repo.getGame(first.id)?.playtimeMinutes).toBe(12)
+      expect(repo.getGame(second.id)?.playtimeMinutes).toBe(34)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('rolls back activity changes if a later snapshot entry fails', () => {
+    const db = openDatabase(':memory:')
+    try {
+      const repo = createLibraryRepository(db)
+      const game = repo.createGame({ title: 'Portal', status: 'pendiente', playtimeMinutes: 123 })
+      repo.connectSteamAccount(steamProfile)
+      repo.applySteamOwnershipSnapshot(
+        [
+          {
+            appId: 400,
+            title: 'Portal',
+            playtimeMinutes: 10,
+            lastPlayedAt: '2023-01-01T00:00:00.000Z'
+          }
+        ],
+        [{ appId: 400, gameId: game.id }]
+      )
+      expect(() =>
+        repo.applySteamOwnershipSnapshot(
+          [
+            {
+              appId: 400,
+              title: 'Portal',
+              playtimeMinutes: 20,
+              lastPlayedAt: '2024-01-01T00:00:00.000Z'
+            },
+            { appId: 620, title: 'Portal 2' }
+          ],
+          [
+            { appId: 400, gameId: game.id },
+            { appId: 620, gameId: 999 }
+          ]
+        )
+      ).toThrow('Juego 999')
+      expect(
+        db
+          .prepare(
+            'SELECT active, provider_playtime_minutes, provider_last_played_at FROM provider_ownerships'
+          )
+          .get()
+      ).toEqual({
+        active: 1,
+        provider_playtime_minutes: 10,
+        provider_last_played_at: '2023-01-01T00:00:00.000Z'
+      })
+      expect(repo.getGame(game.id)?.playtimeMinutes).toBe(123)
+    } finally {
+      db.close()
+    }
+  })
 
   it('aplica una instantánea completa sin duplicar juegos ni sobrescribir datos personales', () => {
     const repo = makeRepo()

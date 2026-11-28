@@ -49,7 +49,9 @@ GameVault accesses the owned-games library only when **Refresh now** is selected
 
 After the library has been refreshed, **Import achievements** runs a separate per-game synchronization. Web login combines Steam's public achievement definitions with the connected account's Community pages; the personal-key fallback uses Steam's documented achievement APIs. A failed game preserves its previous achievement snapshot, and manual completed or pending overrides continue to win over imported state.
 
-Steam account refresh does not retrieve playtime, friends, activity, reviews, or social data.
+Confirmed Steam library refreshes import available playtime and last-played activity. Each game has one total playtime: provider evidence contributes until the user explicitly edits the total, after which the manual value takes precedence. Activity from inactive ownerships and disconnected accounts is retained. Last activity appears in the game detail; missing values remain unknown.
+
+Steam account refresh does not retrieve friends, reviews, or social data.
 
 ## Accessibility
 
@@ -116,7 +118,7 @@ The product boundaries and current delivery detail are documented in [`docs/prod
 
 - Steam achievement synchronization is manual and does not import rarity data.
 - Steam library import is manual and supports one connected account. An optional scheduled ownership refresh is tracked in [#44](https://github.com/SergioGL-14/GameVault/issues/44); other account providers are not implemented.
-- Steam playtime, last activity, store capabilities, languages, age information, and application-type filtering are tracked in [#42](https://github.com/SergioGL-14/GameVault/issues/42).
+- Steam store capabilities, categories, languages, age information, content descriptors, and application-type filtering remain tracked in [#42](https://github.com/SergioGL-14/GameVault/issues/42).
 - One canonical game currently accepts one Steam AppID. Support for merging editions or several provider identities is deferred until a second real provider requires it.
 - Steam web login follows Playnite's practical approach and depends on Store-page session data that Valve does not document as a stable third-party contract. The personal API-key route remains available if that flow changes.
 - Local image copies are retained when an edit is cancelled or an image is replaced or removed. Reference-aware automatic cleanup is tracked in [#45](https://github.com/SergioGL-14/GameVault/issues/45).

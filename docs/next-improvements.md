@@ -6,9 +6,11 @@ This document records the rationale and boundaries for the next Steam and manage
 
 Tracked by [#42](https://github.com/SergioGL-14/GameVault/issues/42).
 
-Steam metadata reliability was delivered separately because playtime and activity require new domain rules rather than another Store-field mapping. GameVault currently has one editable playtime total, while Steam provides provider evidence that may change after every session.
+Confirmed Steam library refreshes retain provider playtime and last activity. GameVault sums the last known playtime of retained ownerships into one visible total unless the user has explicitly edited it; the manual value then remains authoritative. Inactive ownerships and disconnected accounts retain their evidence. The latest known activity appears in the game detail.
 
-The next delivery keeps one visible total across ownership providers. Imported Steam playtime updates that total until the user edits it manually; a manual value remains authoritative afterward. Last activity, application type, supported features, language capabilities, age information, and content descriptors are added in the same focused schema expansion. Known non-game application types may be hidden without deleting their canonical records or ownership history, while unknown types remain visible.
+The schema 10 migration protects existing playtime values greater than zero. Existing zeros remain unprotected because their origin does not establish whether the user edited them manually.
+
+Application type, supported features, categories, language capabilities, age information, and content descriptors remain pending in #42. Known non-game application types may be hidden without deleting their canonical records or ownership history, while unknown types remain visible.
 
 This work does not add separate per-platform totals, IGDB, social activity, friends, reviews, purchasing, or a statistics dashboard.
 
@@ -34,6 +36,6 @@ Scheduled ownership work must not overlap manual refresh, metadata enrichment, o
 
 ## Delivery order
 
-1. Deliver Steam playtime, activity, and store-record expansion in #42.
+1. Complete the remaining Steam store-record expansion in #42.
 2. Add safe automatic managed-image cleanup in #45.
 3. Keep opt-in scheduled ownership refresh in #44 as a later delivery until automatic ownership changes are a demonstrated need.

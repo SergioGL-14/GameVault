@@ -4,6 +4,7 @@
 
 ### Added
 
+- Import Steam playtime and last activity during confirmed library refreshes, retaining provider evidence and preserving manual playtime overrides.
 - Steam catalog search and localized game details without an API key.
 - Optional RAWG search with an encrypted personal API key.
 - Manual game entries for titles missing from both catalogs.

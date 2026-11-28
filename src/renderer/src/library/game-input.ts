@@ -8,7 +8,6 @@ export function gameToInput(game: Game): GameInput {
     title: game.title,
     description: game.description,
     status: game.status,
-    playtimeMinutes: game.playtimeMinutes,
     rating: game.rating,
     notes: game.notes,
     coverUrl: game.coverUrl,

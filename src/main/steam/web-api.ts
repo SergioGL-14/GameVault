@@ -190,7 +190,34 @@ export function createSteamAccountProvider(
       }
       const appId = entry.appid as number
       seen.add(appId)
-      return { appId, title: safeText(entry.name ?? entry.app) ?? `Steam App ${appId}` }
+      const game: SteamOwnedGame = {
+        appId,
+        title: safeText(entry.name ?? entry.app) ?? `Steam App ${appId}`
+      }
+
+      const playtime = entry.playtime_forever
+
+      if (
+        typeof playtime === 'number' &&
+        Number.isSafeInteger(playtime) &&
+        playtime >= 0 &&
+        playtime <= 2_147_483_647
+      ) {
+        game.playtimeMinutes = playtime
+      }
+
+      const lastPlayed = entry.rtime_last_played
+
+      if (
+        typeof lastPlayed === 'number' &&
+        Number.isSafeInteger(lastPlayed) &&
+        lastPlayed > 0 &&
+        lastPlayed <= 4_294_967_295
+      ) {
+        game.lastPlayedAt = new Date(lastPlayed * 1000).toISOString()
+      }
+
+      return game
     })
   }
 

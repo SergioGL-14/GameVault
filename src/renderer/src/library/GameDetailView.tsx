@@ -266,6 +266,21 @@ export default function GameDetailView({
                 <dd>{formatDuration(game.playtimeMinutes)}</dd>
               </div>
               <div>
+                <dt>Última actividad</dt>
+                <dd>
+                  {game.lastPlayedAt ? (
+                    <time dateTime={game.lastPlayedAt}>
+                      {new Date(game.lastPlayedAt).toLocaleString('es-ES', {
+                        dateStyle: 'medium',
+                        timeStyle: 'short'
+                      })}
+                    </time>
+                  ) : (
+                    'Sin datos'
+                  )}
+                </dd>
+              </div>
+              <div>
                 <dt>Mi puntuación</dt>
                 <dd>{game.rating ? `${game.rating} / 10` : 'Sin puntuar'}</dd>
               </div>
